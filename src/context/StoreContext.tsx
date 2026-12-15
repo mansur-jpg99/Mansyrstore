@@ -8,6 +8,7 @@ import React, {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, logOutFirebase } from '../lib/firebase.ts';
 import { apiFetch, setInMemorySessionToken } from '../lib/api.ts';
+import { isSupabaseConfigured } from '../lib/supabase.ts';
 import { validateProductForWhatsApp } from '../lib/whatsapp.ts';
 import type {
   AuthUser,
@@ -47,6 +48,7 @@ interface StoreContextValue {
   settings: Record<string, string>;
   midtransMode: 'production' | 'sandbox' | 'simulation';
   midtransClientKey: string;
+  supabaseConfigured: boolean;
   catalogLoading: boolean;
   catalogError: string | null;
   refreshCatalog: () => Promise<void>;
@@ -377,6 +379,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settings,
         midtransMode,
         midtransClientKey,
+        supabaseConfigured: isSupabaseConfigured,
         catalogLoading,
         catalogError,
         refreshCatalog,

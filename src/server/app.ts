@@ -49,6 +49,11 @@ import {
   mapMidtransStatusToOrderStatus,
   verifyMidtransSignature,
 } from './midtrans.ts';
+import {
+  fetchCatalogViaSupabase,
+  isServerSupabaseConfigured,
+  type StoreCatalogPayload,
+} from './supabase.ts';
 
 dotenv.config();
 
@@ -56,33 +61,156 @@ const app = express();
 app.set('trust proxy', true);
 app.use(express.json({ limit: '5mb' }));
 
-// Health check endpoint to verify Vercel serverless + database connectivity
+async function loadPublicCatalog(): Promise<StoreCatalogPayload & { source: 'postgres' | 'supabase' }> {
+  if (isDatabaseConfigured()) {
+    await ensureSeeded();
+
+    const [catRows, prodRows, invCounts, settingsRows] = await Promise.all([
+      db
+        .select()
+        .from(categories)
+        .where(eq(categories.isActive, true))
+        .orderBy(categories.sortOrder),
+      db
+        .select()
+        .from(products)
+        .where(ne(products.status, 'archived'))
+        .orderBy(asc(products.id)),
+      db
+        .select({
+          productId: productInventory.productId,
+          durationMonths: productInventory.durationMonths,
+          availableCount: count(),
+        })
+        .from(productInventory)
+        .where(eq(productInventory.status, 'available'))
+        .groupBy(productInventory.productId, productInventory.durationMonths),
+      db.select().from(siteSettings),
+    ]);
+
+    const stockByProduct = new Map<number, Record<number, number>>();
+    for (const row of invCounts) {
+      const map = stockByProduct.get(row.productId) || {};
+      map[row.durationMonths] = Number(row.availableCount);
+      stockByProduct.set(row.productId, map);
+    }
+
+    const enrichedProducts = prodRows.map((p) => {
+      const durationStock = stockByProduct.get(p.id) || {};
+      const totalStock = Object.values(durationStock).reduce((a, b) => a + b, 0);
+      let parsedDurations: Array<{
+        label: string;
+        months: number;
+        price: number;
+        skuSuffix: string;
+      }> = [];
+      try {
+        parsedDurations = JSON.parse(p.durationsJson);
+      } catch {
+        parsedDurations = [];
+      }
+      const effectiveStatus =
+        !p.isActive || p.status === 'draft' || p.basePrice <= 0
+          ? 'draft'
+          : p.status === 'out_of_stock' || (p.deliveryType === 'auto' && totalStock === 0)
+            ? 'out_of_stock'
+            : 'available';
+      return {
+        ...p,
+        status: effectiveStatus,
+        durations: parsedDurations,
+        stockByDuration: durationStock,
+        totalStock,
+      };
+    });
+
+    const statusWeight: Record<string, number> = {
+      available: 0,
+      out_of_stock: 1,
+      draft: 2,
+    };
+    enrichedProducts.sort((a, b) => {
+      const w = (statusWeight[a.status] ?? 3) - (statusWeight[b.status] ?? 3);
+      return w !== 0 ? w : a.id - b.id;
+    });
+
+    const settings: Record<string, string> = {};
+    for (const s of settingsRows) {
+      settings[s.key] = s.value;
+    }
+
+    return {
+      categories: catRows,
+      products: enrichedProducts,
+      settings,
+      source: 'postgres',
+    };
+  }
+
+  if (isServerSupabaseConfigured()) {
+    const data = await fetchCatalogViaSupabase();
+    return {
+      ...data,
+      source: 'supabase',
+    };
+  }
+
+  assertDatabaseConfigured();
+  throw new Error('Konfigurasi database belum tersedia.');
+}
+
+// Health check endpoint to verify Vercel serverless + database / Supabase connectivity
 app.get('/api/health', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const dbConfigured = isDatabaseConfigured();
+  const supabaseConfigured = isServerSupabaseConfigured();
   try {
+    if (dbConfigured) {
+      const pool = createPool();
+      await pool.query('SELECT 1');
+      await ensureSeeded();
+      const prodCount = await db
+        .select({ total: count() })
+        .from(products)
+        .where(ne(products.status, 'archived'));
+      res.json({
+        ok: true,
+        databaseConfigured: true,
+        databaseConnected: true,
+        supabaseConfigured,
+        dataSource: 'postgres',
+        productsCount: Number(prodCount[0]?.total ?? 0),
+        midtransMode: getMidtransMode(),
+        environment: process.env['VERCEL'] ? 'vercel' : process.env['NODE_ENV'] || 'development',
+      });
+      return;
+    }
+
+    if (supabaseConfigured) {
+      const catalog = await fetchCatalogViaSupabase();
+      res.json({
+        ok: true,
+        databaseConfigured: false,
+        databaseConnected: false,
+        supabaseConfigured: true,
+        dataSource: 'supabase',
+        productsCount: catalog.products.length,
+        midtransMode: getMidtransMode(),
+        environment: process.env['VERCEL'] ? 'vercel' : process.env['NODE_ENV'] || 'development',
+      });
+      return;
+    }
+
     assertDatabaseConfigured();
-    const pool = createPool();
-    await pool.query('SELECT 1');
-    await ensureSeeded();
-    const prodCount = await db
-      .select({ total: count() })
-      .from(products)
-      .where(ne(products.status, 'archived'));
-    res.json({
-      ok: true,
-      databaseConfigured: isDatabaseConfigured(),
-      databaseConnected: true,
-      productsCount: Number(prodCount[0]?.total ?? 0),
-      midtransMode: getMidtransMode(),
-      environment: process.env['VERCEL'] ? 'vercel' : process.env['NODE_ENV'] || 'development',
-    });
   } catch (error) {
     console.error('Health check failed:', error);
     const formatted = formatDatabaseError(error);
     res.status(formatted.status).json({
       ok: false,
-      databaseConfigured: isDatabaseConfigured(),
+      databaseConfigured: dbConfigured,
       databaseConnected: false,
+      supabaseConfigured,
+      dataSource: 'none',
       error: formatted.message,
     });
   }
@@ -516,93 +644,93 @@ app.put('/api/auth/profile', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/store/bootstrap', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
-    assertDatabaseConfigured();
-    await ensureSeeded();
-
-    const [catRows, prodRows, invCounts, settingsRows] = await Promise.all([
-      db
-        .select()
-        .from(categories)
-        .where(eq(categories.isActive, true))
-        .orderBy(categories.sortOrder),
-      db
-        .select()
-        .from(products)
-        .where(ne(products.status, 'archived'))
-        .orderBy(asc(products.id)),
-      db
-        .select({
-          productId: productInventory.productId,
-          durationMonths: productInventory.durationMonths,
-          availableCount: count(),
-        })
-        .from(productInventory)
-        .where(eq(productInventory.status, 'available'))
-        .groupBy(productInventory.productId, productInventory.durationMonths),
-      db.select().from(siteSettings),
-    ]);
-
-    const stockByProduct = new Map<number, Record<number, number>>();
-    for (const row of invCounts) {
-      const map = stockByProduct.get(row.productId) || {};
-      map[row.durationMonths] = Number(row.availableCount);
-      stockByProduct.set(row.productId, map);
-    }
-
-    const enrichedProducts = prodRows.map((p) => {
-      const durationStock = stockByProduct.get(p.id) || {};
-      const totalStock = Object.values(durationStock).reduce((a, b) => a + b, 0);
-      let parsedDurations: Array<{
-        label: string;
-        months: number;
-        price: number;
-        skuSuffix: string;
-      }> = [];
-      try {
-        parsedDurations = JSON.parse(p.durationsJson);
-      } catch {
-        parsedDurations = [];
-      }
-      const effectiveStatus =
-        !p.isActive || p.status === 'draft' || p.basePrice <= 0
-          ? 'draft'
-          : p.status === 'out_of_stock' || (p.deliveryType === 'auto' && totalStock === 0)
-            ? 'out_of_stock'
-            : 'available';
-      return {
-        ...p,
-        status: effectiveStatus,
-        durations: parsedDurations,
-        stockByDuration: durationStock,
-        totalStock,
-      };
-    });
-
-    // Show available products first, then out_of_stock, then draft, preserving variant order
-    const statusWeight: Record<string, number> = {
-      available: 0,
-      out_of_stock: 1,
-      draft: 2,
-    };
-    enrichedProducts.sort((a, b) => {
-      const w = (statusWeight[a.status] ?? 3) - (statusWeight[b.status] ?? 3);
-      return w !== 0 ? w : a.id - b.id;
-    });
-
-    const settings: Record<string, string> = {};
-    for (const s of settingsRows) {
-      settings[s.key] = s.value;
-    }
-
+    const catalog = await loadPublicCatalog();
     res.json({
-      categories: catRows,
-      products: enrichedProducts,
-      settings,
+      categories: catalog.categories,
+      products: catalog.products,
+      settings: catalog.settings,
       midtransMode: getMidtransMode(),
       midtransClientKey: process.env['MIDTRANS_CLIENT_KEY'] || '',
     });
   } catch (error) {
     console.error('Store bootstrap error:', error);
+    const formatted = formatDatabaseError(error);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.get('/api/products', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const catalog = await loadPublicCatalog();
+    const categorySlug = typeof req.query['category'] === 'string' ? req.query['category'].trim() : '';
+    const search = typeof req.query['q'] === 'string' ? req.query['q'].trim().toLowerCase() : '';
+    const statusFilter = typeof req.query['status'] === 'string' ? req.query['status'].trim() : '';
+
+    let filteredProducts = catalog.products;
+
+    if (categorySlug && categorySlug !== 'all') {
+      const matchedCategory = catalog.categories.find((c) => c.slug === categorySlug);
+      filteredProducts = matchedCategory
+        ? filteredProducts.filter((p) => p.categoryId === matchedCategory.id)
+        : [];
+    }
+
+    if (statusFilter) {
+      filteredProducts = filteredProducts.filter((p) => p.status === statusFilter);
+    }
+
+    if (search) {
+      filteredProducts = filteredProducts.filter(
+        (p) =>
+          p.name.toLowerCase().includes(search) ||
+          p.shortDesc.toLowerCase().includes(search) ||
+          p.slug.toLowerCase().includes(search),
+      );
+    }
+
+    res.json({
+      categories: catalog.categories,
+      products: filteredProducts,
+      total: filteredProducts.length,
+      settings: catalog.settings,
+      midtransMode: getMidtransMode(),
+    });
+  } catch (error) {
+    console.error('Fetch products error:', error);
+    const formatted = formatDatabaseError(error);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+app.get('/api/products/:slugOrId', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const rawParam = String(req.params['slugOrId'] || '').trim();
+    if (!rawParam) {
+      res.status(400).json({ error: 'Parameter produk tidak valid.' });
+      return;
+    }
+
+    const catalog = await loadPublicCatalog();
+    const isNumericId = /^\d+$/.test(rawParam);
+    const product = isNumericId
+      ? catalog.products.find((p) => p.id === Number(rawParam))
+      : catalog.products.find((p) => p.slug === rawParam);
+
+    if (!product) {
+      res.status(404).json({ error: 'Produk tidak ditemukan.' });
+      return;
+    }
+
+    const category = catalog.categories.find((c) => c.id === product.categoryId) || null;
+    res.json({
+      product,
+      category,
+      midtransMode: getMidtransMode(),
+    });
+  } catch (error) {
+    console.error('Fetch product detail error:', error);
     const formatted = formatDatabaseError(error);
     res.status(formatted.status).json({ error: formatted.message });
   }
@@ -1415,8 +1543,161 @@ app.post('/api/orders', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Standalone Midtrans Snap Transaction endpoint (verifies existing DB order & server totalAmount)
+app.post('/api/midtrans/transaction', async (req, res) => {
+  try {
+    const optionalUser = await getOptionalAuthUser(req);
+    const sessionKey =
+      sanitizeSessionKey(req.headers['x-cart-session']) ||
+      sanitizeSessionKey((req.body as { sessionKey?: string })?.sessionKey) ||
+      '';
+
+    const { orderNumber, paymentMethod } = req.body as {
+      orderNumber?: string;
+      paymentMethod?: string;
+    };
+
+    const cleanOrderNumber = (orderNumber || '').trim();
+    if (!cleanOrderNumber) {
+      res.status(400).json({ error: 'Nomor pesanan (orderNumber) wajib diisi.' });
+      return;
+    }
+
+    const custOrderRows = await db
+      .select()
+      .from(customerOrders)
+      .where(eq(customerOrders.orderNumber, cleanOrderNumber))
+      .limit(1);
+    const custOrder = custOrderRows[0];
+
+    if (custOrder) {
+      const isOwnerOrAdmin =
+        (optionalUser && (optionalUser.role === 'admin' || custOrder.userId === optionalUser.id)) ||
+        (custOrder.sessionKey && sessionKey && custOrder.sessionKey === sessionKey);
+
+      if ((custOrder.sessionKey || custOrder.userId) && !isOwnerOrAdmin) {
+        res.status(403).json({ error: 'Akses transaksi ditolak.' });
+        return;
+      }
+
+      if (custOrder.status === 'BERHASIL DIBAYAR') {
+        res.status(409).json({ error: 'Pesanan ini sudah berhasil dibayar.' });
+        return;
+      }
+
+      const items = await db
+        .select()
+        .from(customerOrderItems)
+        .where(eq(customerOrderItems.customerOrderId, custOrder.id));
+
+      const chosenMethod = (paymentMethod || custOrder.paymentMethod || 'midtrans_snap').trim();
+      const midtransSession = await createMidtransTransaction({
+        orderNumber: custOrder.orderNumber,
+        grossAmount: custOrder.totalAmount,
+        paymentMethod: chosenMethod,
+        customerName: custOrder.customerName,
+        customerEmail: custOrder.customerEmail,
+        customerPhone: custOrder.customerWhatsapp,
+        items: items.map((i) => ({
+          id: i.productId,
+          name: `${i.productName} (${i.durationLabel})`,
+          price: i.unitPrice,
+          quantity: i.quantity,
+        })),
+      });
+
+      const [updatedOrder] = await db
+        .update(customerOrders)
+        .set({
+          paymentMethod: chosenMethod,
+          snapToken: midtransSession.snapToken,
+          snapRedirectUrl: midtransSession.snapRedirectUrl,
+          vaNumber: midtransSession.vaNumber,
+          qrString: midtransSession.qrString,
+          updatedAt: new Date(),
+        })
+        .where(eq(customerOrders.id, custOrder.id))
+        .returning();
+
+      res.json({
+        order: updatedOrder,
+        snapToken: updatedOrder.snapToken,
+        snapRedirectUrl: updatedOrder.snapRedirectUrl,
+        vaNumber: updatedOrder.vaNumber,
+        qrString: updatedOrder.qrString,
+        midtransMode: midtransSession.mode,
+      });
+      return;
+    }
+
+    if (!optionalUser) {
+      res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+      return;
+    }
+
+    const orderRows = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.orderNumber, cleanOrderNumber))
+      .limit(1);
+    const order = orderRows[0];
+
+    if (!order || (order.userId !== optionalUser.id && optionalUser.role !== 'admin')) {
+      res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+      return;
+    }
+
+    const [orderItemRows, paymentRows] = await Promise.all([
+      db.select().from(orderItems).where(eq(orderItems.orderId, order.id)),
+      db.select().from(payments).where(eq(payments.orderId, order.id)).limit(1),
+    ]);
+
+    const chosenMethod = (paymentMethod || order.paymentMethod || 'midtrans_snap').trim();
+    const midtransSession = await createMidtransTransaction({
+      orderNumber: order.orderNumber,
+      grossAmount: order.totalAmount,
+      paymentMethod: chosenMethod,
+      customerName: order.customerName,
+      customerEmail: order.customerEmail,
+      customerPhone: order.customerPhone,
+      items: orderItemRows.map((i) => ({
+        id: i.productId,
+        name: `${i.productName} (${i.durationLabel})`,
+        price: i.unitPrice,
+        quantity: i.quantity,
+      })),
+    });
+
+    if (paymentRows[0]) {
+      await db
+        .update(payments)
+        .set({
+          paymentType: chosenMethod,
+          snapToken: midtransSession.snapToken,
+          snapRedirectUrl: midtransSession.snapRedirectUrl,
+          vaNumber: midtransSession.vaNumber,
+          qrString: midtransSession.qrString,
+          updatedAt: new Date(),
+        })
+        .where(eq(payments.id, paymentRows[0].id));
+    }
+
+    res.json({
+      orderNumber: order.orderNumber,
+      snapToken: midtransSession.snapToken,
+      snapRedirectUrl: midtransSession.snapRedirectUrl,
+      vaNumber: midtransSession.vaNumber,
+      qrString: midtransSession.qrString,
+      midtransMode: midtransSession.mode,
+    });
+  } catch (error) {
+    console.error('Create standalone Midtrans transaction error:', error);
+    res.status(500).json({ error: 'Gagal membuat transaksi Midtrans.' });
+  }
+});
+
 // Real Midtrans Webhook Notification Handler
-app.post('/api/webhooks/midtrans', async (req, res) => {
+async function handleMidtransWebhook(req: express.Request, res: express.Response) {
   try {
     const payload = req.body as {
       order_id?: string;
@@ -1484,7 +1765,11 @@ app.post('/api/webhooks/midtrans', async (req, res) => {
     console.error('Webhook processing error:', error);
     res.status(500).json({ error: 'Webhook processing failed' });
   }
-});
+}
+
+app.post('/api/webhooks/midtrans', handleMidtransWebhook);
+app.post('/api/midtrans/webhook', handleMidtransWebhook);
+app.post('/api/midtrans/notification', handleMidtransWebhook);
 
 // Sandbox Simulation Trigger (strictly disabled when real MIDTRANS_SERVER_KEY is configured)
 app.post('/api/payments/sandbox-confirm', requireAuth, async (req: AuthRequest, res) => {
