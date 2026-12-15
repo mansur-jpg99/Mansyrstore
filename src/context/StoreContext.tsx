@@ -180,17 +180,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         settings: Record<string, string>;
         midtransMode: 'production' | 'sandbox' | 'simulation';
         midtransClientKey?: string;
-      }>('/api/store/bootstrap');
-      setCategories(data.categories);
-      setProducts(data.products);
-      setSettings(data.settings);
-      setMidtransMode(data.midtransMode);
+      }>('/api/store/bootstrap', { cache: 'no-store' });
+
+      const nextCategories = Array.isArray(data.categories) ? data.categories : [];
+      const nextProducts = Array.isArray(data.products) ? data.products : [];
+      setCategories(nextCategories);
+      setProducts(nextProducts);
+      setSettings(data.settings || {});
+      setMidtransMode(data.midtransMode || 'simulation');
       setMidtransClientKey(data.midtransClientKey || '');
 
       // Keep selected checkout item synchronized with latest DB prices & availability
       setCheckoutItem((prev) => {
         if (!prev) return null;
-        const dbProd = data.products.find((p) => p.id === prev.productId);
+        const dbProd = nextProducts.find((p) => p.id === prev.productId);
         if (!dbProd) return null;
         const dbDur =
           dbProd.durations.find(
@@ -216,7 +219,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
       });
     } catch (err) {
-      setCatalogError(err instanceof Error ? err.message : 'Gagal memuat katalog produk.');
+      setCatalogError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memuat katalog produk dari server. Periksa koneksi database dan coba lagi.',
+      );
     } finally {
       setCatalogLoading(false);
     }

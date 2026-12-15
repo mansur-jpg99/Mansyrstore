@@ -1,5 +1,5 @@
 import { eq, notInArray } from 'drizzle-orm';
-import { db } from './index.ts';
+import { createPool, db } from './index.ts';
 import {
   categories,
   products,
@@ -605,7 +605,246 @@ export async function seedVariantCatalog(): Promise<void> {
   }
 }
 
+async function ensureSchema(): Promise<void> {
+  const pool = createPool();
+  const check = await pool.query<{
+    has_products: string | null;
+    has_categories: string | null;
+    has_customer_orders: string | null;
+  }>(
+    `SELECT
+      to_regclass('public.products')::text AS has_products,
+      to_regclass('public.categories')::text AS has_categories,
+      to_regclass('public.customer_orders')::text AS has_customer_orders`,
+  );
+  const row = check.rows[0];
+  if (row?.has_products && row?.has_categories && row?.has_customer_orders) {
+    return;
+  }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      uid TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      password_hash TEXT,
+      email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+      verification_token TEXT,
+      reset_token TEXT,
+      reset_token_expires TIMESTAMP,
+      role TEXT NOT NULL DEFAULT 'customer',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS categories (
+      id SERIAL PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS products (
+      id SERIAL PRIMARY KEY,
+      category_id INTEGER NOT NULL REFERENCES categories(id),
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      short_desc TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      image_url TEXT NOT NULL DEFAULT '',
+      base_price INTEGER NOT NULL,
+      original_price INTEGER,
+      durations_json TEXT NOT NULL,
+      warranty_info TEXT NOT NULL DEFAULT 'Garansi penuh selama masa aktif langganan.',
+      account_type TEXT NOT NULL DEFAULT 'Private',
+      package_label TEXT NOT NULL DEFAULT '1 Bulan',
+      terms_of_use TEXT NOT NULL DEFAULT '',
+      delivery_type TEXT NOT NULL DEFAULT 'auto',
+      is_bestseller BOOLEAN NOT NULL DEFAULT FALSE,
+      is_new BOOLEAN NOT NULL DEFAULT FALSE,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      status TEXT NOT NULL DEFAULT 'available',
+      sold_count INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS product_inventory (
+      id SERIAL PRIMARY KEY,
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      duration_months INTEGER NOT NULL DEFAULT 1,
+      credential_payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'available',
+      order_item_id INTEGER,
+      delivered_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS vouchers (
+      id SERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      discount_type TEXT NOT NULL DEFAULT 'percent',
+      discount_value INTEGER NOT NULL,
+      min_purchase INTEGER NOT NULL DEFAULT 0,
+      max_discount INTEGER,
+      usage_limit INTEGER NOT NULL DEFAULT 100,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      expires_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS orders (
+      id SERIAL PRIMARY KEY,
+      order_number TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      customer_name TEXT NOT NULL,
+      customer_email TEXT NOT NULL,
+      customer_phone TEXT NOT NULL DEFAULT '',
+      subtotal INTEGER NOT NULL,
+      discount_amount INTEGER NOT NULL DEFAULT 0,
+      voucher_code TEXT,
+      total_amount INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending_payment',
+      payment_method TEXT NOT NULL DEFAULT 'midtrans_qris',
+      delivery_status TEXT NOT NULL DEFAULT 'awaiting_payment',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS order_items (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      product_name TEXT NOT NULL,
+      duration_label TEXT NOT NULL,
+      duration_months INTEGER NOT NULL DEFAULT 1,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price INTEGER NOT NULL,
+      subtotal INTEGER NOT NULL,
+      delivered_credentials TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS payments (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      provider TEXT NOT NULL DEFAULT 'midtrans',
+      external_ref TEXT NOT NULL UNIQUE,
+      payment_type TEXT NOT NULL DEFAULT 'qris',
+      amount INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      snap_token TEXT,
+      snap_redirect_url TEXT,
+      va_number TEXT,
+      qr_string TEXT,
+      signature_verified BOOLEAN NOT NULL DEFAULT FALSE,
+      raw_webhook_json TEXT,
+      paid_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      product_name TEXT NOT NULL,
+      duration_label TEXT NOT NULL,
+      credentials TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      starts_at TIMESTAMP NOT NULL,
+      expires_at TIMESTAMP NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS notifications (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'order',
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      link TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS admin_logs (
+      id SERIAL PRIMARY KEY,
+      admin_user_id INTEGER NOT NULL REFERENCES users(id),
+      admin_email TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL DEFAULT '',
+      details TEXT NOT NULL DEFAULT '',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS site_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS carts (
+      id SERIAL PRIMARY KEY,
+      session_key TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS cart_items (
+      id SERIAL PRIMARY KEY,
+      cart_id INTEGER NOT NULL REFERENCES carts(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      duration_label TEXT NOT NULL,
+      duration_months INTEGER NOT NULL DEFAULT 1,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price INTEGER NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS customer_orders (
+      id SERIAL PRIMARY KEY,
+      order_number TEXT NOT NULL UNIQUE,
+      user_id INTEGER REFERENCES users(id),
+      session_key TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL,
+      customer_whatsapp TEXT NOT NULL,
+      customer_email TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      total_amount INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'MENUNGGU PEMBAYARAN',
+      payment_method TEXT NOT NULL DEFAULT 'midtrans_snap',
+      midtrans_status TEXT NOT NULL DEFAULT 'pending',
+      snap_token TEXT,
+      snap_redirect_url TEXT,
+      va_number TEXT,
+      qr_string TEXT,
+      signature_verified BOOLEAN NOT NULL DEFAULT FALSE,
+      raw_webhook_json TEXT,
+      idempotency_key TEXT,
+      paid_at TIMESTAMP,
+      whatsapp_opened BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS customer_order_items (
+      id SERIAL PRIMARY KEY,
+      customer_order_id INTEGER NOT NULL REFERENCES customer_orders(id) ON DELETE CASCADE,
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      product_name TEXT NOT NULL,
+      duration_label TEXT NOT NULL,
+      duration_months INTEGER NOT NULL DEFAULT 1,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price INTEGER NOT NULL,
+      subtotal INTEGER NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    );
+  `);
+}
+
 async function runSeed(): Promise<void> {
+  await ensureSchema();
+
   const migrationFlag = await db
     .select()
     .from(siteSettings)

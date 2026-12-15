@@ -477,21 +477,26 @@ export function HomePage() {
                 Katalog Produk Digital
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                Menampilkan {filteredProducts.length} produk · Pengiriman otomatis setelah pembayaran
+                {catalogError
+                  ? 'Koneksi katalog gagal · Gunakan tombol Muat Ulang Katalog di bawah'
+                  : catalogLoading
+                    ? 'Memuat daftar produk digital...'
+                    : `Menampilkan ${filteredProducts.length} produk · Pengiriman otomatis setelah pembayaran`}
               </p>
             </div>
           </div>
 
           {catalogError ? (
             <div className="p-8 rounded-2xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/20 text-center">
-              <p className="text-sm font-medium text-red-600 dark:text-red-400">{catalogError}</p>
+              <p className="text-sm font-semibold text-red-600 dark:text-red-400">{catalogError}</p>
               <button
                 type="button"
+                disabled={catalogLoading}
                 onClick={() => void refreshCatalog()}
-                className="mt-4 px-4 py-2 rounded-lg bg-[#CDF22B] text-[#111111] text-xs font-bold inline-flex items-center gap-2 active:scale-[0.97] cursor-pointer"
+                className="mt-4 px-4 py-2 rounded-lg bg-[#CDF22B] hover:bg-[#d8f64f] disabled:opacity-60 text-[#111111] text-xs font-bold inline-flex items-center gap-2 active:scale-[0.97] cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Muat Ulang Katalog
+                <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+                {catalogLoading ? 'Memuat Ulang...' : 'Muat Ulang Katalog'}
               </button>
             </div>
           ) : catalogLoading ? (

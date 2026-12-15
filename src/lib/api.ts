@@ -39,10 +39,34 @@ export async function apiFetch<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson
+    ? ((await res.json().catch(() => ({}))) as T & { error?: string })
+    : ({} as T & { error?: string });
 
   if (!res.ok) {
-    throw new Error(data.error || `Terjadi kesalahan (HTTP ${res.status})`);
+    if (data.error) {
+      throw new Error(data.error);
+    }
+    if (res.status === 404) {
+      throw new Error(
+        'Endpoint API tidak ditemukan (HTTP 404). Pastikan fungsi backend /api sudah aktif di Vercel.',
+      );
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(
+        `Layanan backend atau database sedang tidak tersedia (HTTP ${res.status}). Periksa Environment Variables database di Vercel.`,
+      );
+    }
+    throw new Error(`Terjadi kesalahan (HTTP ${res.status})`);
   }
+
+  if (!isJson) {
+    throw new Error(
+      'Server mengembalikan respons non-JSON untuk endpoint API. Pastikan routing /api/* di vercel.json mengarah ke backend.',
+    );
+  }
+
   return data;
 }
