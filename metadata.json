@@ -1,0 +1,6 @@
+{
+  "name": "KOVA Digital Store",
+  "description": "Platform e-commerce produk digital dan langganan akun premium dengan pemesanan otomatis, pembayaran online, dan pengiriman instan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
