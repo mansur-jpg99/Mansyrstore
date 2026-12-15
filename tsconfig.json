@@ -24,5 +24,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "api/index.js", "api/[...path].js"]
+  "exclude": ["dist", "api/index.js", "api/[...path].js", "api/_handler.js"]
 }

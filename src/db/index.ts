@@ -144,13 +144,44 @@ export function formatDatabaseError(error: unknown): { status: number; message: 
 
   const errObj = error as { code?: string; message?: string; cause?: { code?: string; message?: string } };
   const code = errObj?.code || errObj?.cause?.code || '';
-  const rawMsg = (errObj?.message || errObj?.cause?.message || '').toLowerCase();
+  const rawOriginal = errObj?.message || errObj?.cause?.message || '';
+  const rawMsg = rawOriginal.toLowerCase();
+
+  const hasSupabaseEnv = Boolean(
+    (process.env['SUPABASE_URL'] || process.env['VITE_SUPABASE_URL'])?.trim() &&
+      (
+        process.env['SUPABASE_SERVICE_ROLE_KEY'] ||
+        process.env['SUPABASE_ANON_KEY'] ||
+        process.env['VITE_SUPABASE_ANON_KEY']
+      )?.trim(),
+  );
 
   if (!isDatabaseConfigured()) {
+    if (hasSupabaseEnv) {
+      if (rawMsg.includes('schema cache') || rawMsg.includes('does not exist') || rawMsg.includes('42p01')) {
+        return {
+          status: 503,
+          message:
+            'Koneksi Supabase terhubung, tetapi tabel katalog (categories / products) belum tersedia di Supabase. Pastikan skema tabel sudah dibuat dan data 26 produk telah di-seed.',
+        };
+      }
+      if (rawMsg.includes('row-level security') || rawMsg.includes('permission denied') || rawMsg.includes('jwt')) {
+        return {
+          status: 503,
+          message:
+            'Koneksi Supabase terhubung, tetapi akses baca ditolak oleh kebijakan RLS Supabase. Pastikan policy SELECT publik aktif pada tabel categories dan products.',
+        };
+      }
+      return {
+        status: 503,
+        message: rawOriginal || 'Gagal memuat katalog dari Supabase.',
+      };
+    }
+
     return {
       status: 503,
       message:
-        'Konfigurasi database belum diatur. Tambahkan Environment Variable DATABASE_URL (atau SQL_HOST, SQL_USER, SQL_PASSWORD, SQL_DB_NAME) pada Vercel.',
+        'Konfigurasi database belum diatur. Atur VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY atau DATABASE_URL pada Environment Variables Vercel.',
     };
   }
 

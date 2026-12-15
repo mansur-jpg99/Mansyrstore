@@ -50,8 +50,14 @@ import {
   verifyMidtransSignature,
 } from './midtrans.ts';
 import {
+  createCustomerOrderViaSupabase,
   fetchCatalogViaSupabase,
+  fetchCustomerOrderByNumberViaSupabase,
+  findCustomerOrderByIdempotencyViaSupabase,
   isServerSupabaseConfigured,
+  processVerifiedCustomerOrderPaymentViaSupabase,
+  resolveAndValidateOrderItemsViaSupabase,
+  updateCustomerOrderTransactionViaSupabase,
   type StoreCatalogPayload,
 } from './supabase.ts';
 
@@ -233,6 +239,7 @@ function normalizeWhatsAppPhone(raw: unknown): string {
 }
 
 async function getOptionalAuthUser(req: express.Request): Promise<AuthUser | null> {
+  if (!isDatabaseConfigured()) return null;
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice('Bearer '.length).trim();
@@ -1008,7 +1015,14 @@ app.post('/api/customer-orders', async (req, res) => {
       return;
     }
 
-    const validated = await resolveAndValidateOrderItems(items || []);
+    const useSupabaseFallback = !isDatabaseConfigured() && isServerSupabaseConfigured();
+    if (!isDatabaseConfigured() && !useSupabaseFallback) {
+      assertDatabaseConfigured();
+    }
+
+    const validated = useSupabaseFallback
+      ? await resolveAndValidateOrderItemsViaSupabase(items || [])
+      : await resolveAndValidateOrderItems(items || []);
     if (validated.error || validated.items.length === 0) {
       res.status(400).json({ error: validated.error || 'Pilih produk terlebih dahulu.' });
       return;
@@ -1020,36 +1034,54 @@ app.post('/api/customer-orders', async (req, res) => {
 
     // Prevent duplicate Midtrans transactions for the same checkout draft
     if (cleanIdempotency) {
-      const existingRows = await db
-        .select()
-        .from(customerOrders)
-        .where(
-          and(
-            eq(customerOrders.idempotencyKey, cleanIdempotency),
-            eq(customerOrders.status, 'MENUNGGU PEMBAYARAN'),
-          ),
-        )
-        .orderBy(desc(customerOrders.createdAt))
-        .limit(1);
-
-      const existingOrder = existingRows[0];
-      if (
-        existingOrder &&
-        existingOrder.snapToken &&
-        existingOrder.totalAmount === validated.totalAmount &&
-        (!existingOrder.sessionKey || existingOrder.sessionKey === sessionKey)
-      ) {
-        const existingItems = await db
+      if (useSupabaseFallback) {
+        const existingSupa = await findCustomerOrderByIdempotencyViaSupabase(cleanIdempotency);
+        if (
+          existingSupa &&
+          existingSupa.order.snapToken &&
+          existingSupa.order.totalAmount === validated.totalAmount &&
+          (!existingSupa.order.sessionKey || existingSupa.order.sessionKey === sessionKey)
+        ) {
+          res.status(200).json({
+            order: existingSupa.order,
+            items: existingSupa.items,
+            midtransMode: getMidtransMode(),
+            reused: true,
+          });
+          return;
+        }
+      } else {
+        const existingRows = await db
           .select()
-          .from(customerOrderItems)
-          .where(eq(customerOrderItems.customerOrderId, existingOrder.id));
-        res.status(200).json({
-          order: existingOrder,
-          items: existingItems,
-          midtransMode: getMidtransMode(),
-          reused: true,
-        });
-        return;
+          .from(customerOrders)
+          .where(
+            and(
+              eq(customerOrders.idempotencyKey, cleanIdempotency),
+              eq(customerOrders.status, 'MENUNGGU PEMBAYARAN'),
+            ),
+          )
+          .orderBy(desc(customerOrders.createdAt))
+          .limit(1);
+
+        const existingOrder = existingRows[0];
+        if (
+          existingOrder &&
+          existingOrder.snapToken &&
+          existingOrder.totalAmount === validated.totalAmount &&
+          (!existingOrder.sessionKey || existingOrder.sessionKey === sessionKey)
+        ) {
+          const existingItems = await db
+            .select()
+            .from(customerOrderItems)
+            .where(eq(customerOrderItems.customerOrderId, existingOrder.id));
+          res.status(200).json({
+            order: existingOrder,
+            items: existingItems,
+            midtransMode: getMidtransMode(),
+            reused: true,
+          });
+          return;
+        }
       }
     }
 
@@ -1071,50 +1103,67 @@ app.post('/api/customer-orders', async (req, res) => {
       })),
     });
 
-    const created = await db.transaction(async (tx) => {
-      const [newOrder] = await tx
-        .insert(customerOrders)
-        .values({
+    const created = useSupabaseFallback
+      ? await createCustomerOrderViaSupabase({
           orderNumber,
-          userId: optionalUser?.id ?? null,
           sessionKey,
           customerName: cleanName,
           customerWhatsapp: cleanWhatsapp,
           customerEmail: cleanEmail,
           notes: cleanNotes,
           totalAmount: validated.totalAmount,
-          status: 'MENUNGGU PEMBAYARAN',
           paymentMethod: 'midtrans_snap',
-          midtransStatus: 'pending',
           snapToken: midtransSession.snapToken,
           snapRedirectUrl: midtransSession.snapRedirectUrl,
           vaNumber: midtransSession.vaNumber,
           qrString: midtransSession.qrString,
-          signatureVerified: false,
           idempotencyKey: cleanIdempotency,
+          items: validated.items,
         })
-        .returning();
+      : await db.transaction(async (tx) => {
+          const [newOrder] = await tx
+            .insert(customerOrders)
+            .values({
+              orderNumber,
+              userId: optionalUser?.id ?? null,
+              sessionKey,
+              customerName: cleanName,
+              customerWhatsapp: cleanWhatsapp,
+              customerEmail: cleanEmail,
+              notes: cleanNotes,
+              totalAmount: validated.totalAmount,
+              status: 'MENUNGGU PEMBAYARAN',
+              paymentMethod: 'midtrans_snap',
+              midtransStatus: 'pending',
+              snapToken: midtransSession.snapToken,
+              snapRedirectUrl: midtransSession.snapRedirectUrl,
+              vaNumber: midtransSession.vaNumber,
+              qrString: midtransSession.qrString,
+              signatureVerified: false,
+              idempotencyKey: cleanIdempotency,
+            })
+            .returning();
 
-      const insertedItems = [];
-      for (const item of validated.items) {
-        const [inserted] = await tx
-          .insert(customerOrderItems)
-          .values({
-            customerOrderId: newOrder.id,
-            productId: item.productId,
-            productName: item.productName,
-            durationLabel: item.durationLabel,
-            durationMonths: item.durationMonths,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            subtotal: item.subtotal,
-          })
-          .returning();
-        insertedItems.push(inserted);
-      }
+          const insertedItems = [];
+          for (const item of validated.items) {
+            const [inserted] = await tx
+              .insert(customerOrderItems)
+              .values({
+                customerOrderId: newOrder.id,
+                productId: item.productId,
+                productName: item.productName,
+                durationLabel: item.durationLabel,
+                durationMonths: item.durationMonths,
+                quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                subtotal: item.subtotal,
+              })
+              .returning();
+            insertedItems.push(inserted);
+          }
 
-      return { order: newOrder, items: insertedItems };
-    });
+          return { order: newOrder, items: insertedItems };
+        });
 
     res.status(201).json({
       ...created,
@@ -1134,8 +1183,59 @@ app.post('/api/customer-orders', async (req, res) => {
 app.get('/api/customer-orders/:orderNumber/status', async (req, res) => {
   try {
     const orderNumber = req.params['orderNumber'];
-    const optionalUser = await getOptionalAuthUser(req);
+    const optionalUser = isDatabaseConfigured() ? await getOptionalAuthUser(req) : null;
     const sessionKey = sanitizeSessionKey(req.headers['x-cart-session']) || '';
+    const useSupabaseFallback = !isDatabaseConfigured() && isServerSupabaseConfigured();
+
+    if (useSupabaseFallback) {
+      let supaResult = await fetchCustomerOrderByNumberViaSupabase(orderNumber);
+      if (!supaResult) {
+        res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+        return;
+      }
+      if (
+        (supaResult.order.sessionKey || supaResult.order.userId) &&
+        !(supaResult.order.sessionKey && sessionKey && supaResult.order.sessionKey === sessionKey)
+      ) {
+        res.status(403).json({ error: 'Akses ditolak.' });
+        return;
+      }
+
+      if (supaResult.order.status === 'MENUNGGU PEMBAYARAN' && isMidtransConfigured()) {
+        const midStatus = await fetchMidtransTransactionStatus(supaResult.order.orderNumber);
+        if (midStatus && midStatus.transaction_status) {
+          const parsedAmount = Math.round(
+            Number(midStatus.gross_amount ?? supaResult.order.totalAmount),
+          );
+          if (parsedAmount === supaResult.order.totalAmount) {
+            const mappedStatus = mapMidtransStatusToOrderStatus(
+              midStatus.transaction_status,
+              midStatus.fraud_status,
+            );
+            if (mappedStatus !== supaResult.order.status || midStatus.payment_type) {
+              await processVerifiedCustomerOrderPaymentViaSupabase({
+                orderNumber: supaResult.order.orderNumber,
+                transactionStatus: midStatus.transaction_status,
+                paymentType: midStatus.payment_type,
+                grossAmount: parsedAmount,
+                rawWebhookJson: JSON.stringify(midStatus),
+                signatureVerified: true,
+                mappedStatus,
+              });
+              const refreshed = await fetchCustomerOrderByNumberViaSupabase(orderNumber);
+              if (refreshed) supaResult = refreshed;
+            }
+          }
+        }
+      }
+
+      res.json({
+        order: supaResult.order,
+        items: supaResult.items,
+        midtransMode: getMidtransMode(),
+      });
+      return;
+    }
 
     const rows = await db
       .select()
@@ -1217,8 +1317,83 @@ app.post('/api/customer-orders/:orderNumber/simulate-midtrans', async (req, res)
     }
 
     const orderNumber = req.params['orderNumber'];
-    const optionalUser = await getOptionalAuthUser(req);
+    const optionalUser = isDatabaseConfigured() ? await getOptionalAuthUser(req) : null;
     const sessionKey = sanitizeSessionKey(req.headers['x-cart-session']) || '';
+    const useSupabaseFallback = !isDatabaseConfigured() && isServerSupabaseConfigured();
+
+    if (useSupabaseFallback) {
+      const existingSupa = await fetchCustomerOrderByNumberViaSupabase(orderNumber);
+      if (!existingSupa) {
+        res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+        return;
+      }
+      if (
+        (existingSupa.order.sessionKey || existingSupa.order.userId) &&
+        !(existingSupa.order.sessionKey && sessionKey && existingSupa.order.sessionKey === sessionKey)
+      ) {
+        res.status(403).json({ error: 'Akses ditolak.' });
+        return;
+      }
+
+      const { outcome, paymentMethod } = req.body as {
+        outcome?: 'settlement' | 'expire' | 'cancel' | 'deny';
+        paymentMethod?: string;
+      };
+      const txStatus =
+        outcome === 'expire'
+          ? 'expire'
+          : outcome === 'cancel'
+            ? 'cancel'
+            : outcome === 'deny'
+              ? 'deny'
+              : 'settlement';
+      const statusCode =
+        txStatus === 'settlement' ? '200' : txStatus === 'expire' ? '407' : '202';
+      const grossAmountStr = `${existingSupa.order.totalAmount}.00`;
+      const signatureKey = computeMidtransSignature(
+        existingSupa.order.orderNumber,
+        statusCode,
+        grossAmountStr,
+      );
+      if (
+        !verifyMidtransSignature(
+          existingSupa.order.orderNumber,
+          statusCode,
+          grossAmountStr,
+          signatureKey,
+        )
+      ) {
+        res.status(500).json({ error: 'Gagal memverifikasi signature simulasi.' });
+        return;
+      }
+
+      const mappedStatus = mapMidtransStatusToOrderStatus(txStatus, 'accept');
+      await processVerifiedCustomerOrderPaymentViaSupabase({
+        orderNumber: existingSupa.order.orderNumber,
+        transactionStatus: txStatus,
+        paymentType: paymentMethod || 'qris',
+        grossAmount: existingSupa.order.totalAmount,
+        rawWebhookJson: JSON.stringify({
+          simulated: true,
+          order_id: existingSupa.order.orderNumber,
+          status_code: statusCode,
+          gross_amount: grossAmountStr,
+          transaction_status: txStatus,
+          payment_type: paymentMethod || 'qris',
+          signature_verified: true,
+        }),
+        signatureVerified: true,
+        mappedStatus,
+      });
+
+      const refreshed = await fetchCustomerOrderByNumberViaSupabase(orderNumber);
+      res.json({
+        order: refreshed?.order ?? existingSupa.order,
+        items: refreshed?.items ?? existingSupa.items,
+        midtransMode: getMidtransMode(),
+      });
+      return;
+    }
 
     const rows = await db
       .select()
@@ -1563,6 +1738,61 @@ app.post('/api/midtrans/transaction', async (req, res) => {
       return;
     }
 
+    const useSupabaseFallback = !isDatabaseConfigured() && isServerSupabaseConfigured();
+    if (useSupabaseFallback) {
+      const existingSupa = await fetchCustomerOrderByNumberViaSupabase(cleanOrderNumber);
+      if (!existingSupa) {
+        res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+        return;
+      }
+      if (
+        (existingSupa.order.sessionKey || existingSupa.order.userId) &&
+        !(existingSupa.order.sessionKey && sessionKey && existingSupa.order.sessionKey === sessionKey)
+      ) {
+        res.status(403).json({ error: 'Akses transaksi ditolak.' });
+        return;
+      }
+      if (existingSupa.order.status === 'BERHASIL DIBAYAR') {
+        res.status(409).json({ error: 'Pesanan ini sudah berhasil dibayar.' });
+        return;
+      }
+
+      const chosenMethod = (paymentMethod || existingSupa.order.paymentMethod || 'midtrans_snap').trim();
+      const midtransSession = await createMidtransTransaction({
+        orderNumber: existingSupa.order.orderNumber,
+        grossAmount: existingSupa.order.totalAmount,
+        paymentMethod: chosenMethod,
+        customerName: existingSupa.order.customerName,
+        customerEmail: existingSupa.order.customerEmail,
+        customerPhone: existingSupa.order.customerWhatsapp,
+        items: existingSupa.items.map((i) => ({
+          id: i.productId,
+          name: `${i.productName} (${i.durationLabel})`,
+          price: i.unitPrice,
+          quantity: i.quantity,
+        })),
+      });
+
+      const updatedOrder = await updateCustomerOrderTransactionViaSupabase({
+        orderId: existingSupa.order.id,
+        paymentMethod: chosenMethod,
+        snapToken: midtransSession.snapToken,
+        snapRedirectUrl: midtransSession.snapRedirectUrl,
+        vaNumber: midtransSession.vaNumber,
+        qrString: midtransSession.qrString,
+      });
+
+      res.json({
+        order: updatedOrder,
+        snapToken: updatedOrder.snapToken,
+        snapRedirectUrl: updatedOrder.snapRedirectUrl,
+        vaNumber: updatedOrder.vaNumber,
+        qrString: updatedOrder.qrString,
+        midtransMode: midtransSession.mode,
+      });
+      return;
+    }
+
     const custOrderRows = await db
       .select()
       .from(customerOrders)
@@ -1722,6 +1952,24 @@ async function handleMidtransWebhook(req: express.Request, res: express.Response
     const parsedAmount = Math.round(Number(grossAmountRaw));
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       res.status(400).json({ error: 'Invalid gross_amount' });
+      return;
+    }
+
+    if (!isDatabaseConfigured() && isServerSupabaseConfigured()) {
+      const mappedStatus = mapMidtransStatusToOrderStatus(
+        String(payload.transaction_status || 'pending'),
+        payload.fraud_status,
+      );
+      const result = await processVerifiedCustomerOrderPaymentViaSupabase({
+        orderNumber: orderId,
+        transactionStatus: String(payload.transaction_status || 'pending'),
+        paymentType: payload.payment_type,
+        grossAmount: parsedAmount,
+        rawWebhookJson: JSON.stringify(payload),
+        signatureVerified: true,
+        mappedStatus,
+      });
+      res.json({ received: true, ...result });
       return;
     }
 
