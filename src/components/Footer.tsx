@@ -24,7 +24,7 @@ export function Footer() {
             {tagline}
           </p>
           <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 max-w-sm leading-relaxed">
-            Platform e-commerce produk digital dan langganan akun premium Indonesia dengan sistem pemesanan otomatis, pembayaran online, dan pengiriman instan.
+            Katalog dan promosi produk digital resmi Indonesia dengan informasi harga transparan, detail durasi paket, serta tautan pembelian langsung tanpa perlu login.
           </p>
         </div>
 
@@ -74,7 +74,7 @@ export function Footer() {
 
         <div>
           <p className="text-xs font-bold text-[#111111] dark:text-[#FFFFFF] mb-3">
-            Pusat Bantuan
+            Kontak & Bantuan
           </p>
           <ul className="space-y-2 text-sm text-zinc-600 dark:text-zinc-400">
             <li>Email: {settings['support_email'] || 'support@mansyrstore.id'}</li>
@@ -96,7 +96,7 @@ export function Footer() {
 
       <div className="border-t border-[#E5E5E5] dark:border-zinc-800 py-5 px-4 sm:px-6 lg:px-8 max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
         <p>© {new Date().getFullYear()} {brandName}. Seluruh hak cipta dilindungi.</p>
-        <p>Pembayaran QRIS & Virtual Account · Pengiriman Digital Terverifikasi</p>
+        <p>Katalog Produk Digital Resmi · Tautan Pembelian Langsung</p>
       </div>
     </footer>
   );

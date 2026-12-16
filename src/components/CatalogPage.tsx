@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { RefreshCw, Search, X } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { matchesProductSearch } from '../lib/search.ts';
 import { ProductCard } from './ProductCard.tsx';
@@ -12,9 +12,6 @@ export function CatalogPage() {
     setSelectedCategorySlug,
     searchQuery,
     setSearchQuery,
-    catalogLoading,
-    catalogError,
-    refreshCatalog,
   } = useStore();
 
   const [sortBy, setSortBy] = useState<'bestseller' | 'price_asc' | 'price_desc' | 'newest'>(
@@ -59,7 +56,7 @@ export function CatalogPage() {
             Katalog Produk Digital
           </h1>
           <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Semua produk dilengkapi informasi jenis akun, masa aktif, garansi, dan status stok langsung.
+            Semua produk dilengkapi logo resmi, jenis paket, masa aktif, garansi, dan tautan pembelian langsung tanpa login.
           </p>
         </div>
 
@@ -133,28 +130,7 @@ export function CatalogPage() {
       </div>
 
       {/* Catalog Grid */}
-      {catalogError ? (
-        <div className="mt-10 p-8 rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/20 text-center">
-          <p className="text-sm font-medium text-red-700 dark:text-red-300">{catalogError}</p>
-          <button
-            type="button"
-            onClick={() => void refreshCatalog()}
-            className="mt-4 px-4 py-2 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] text-[#111111] text-xs font-bold inline-flex items-center gap-2 transition-all active:scale-[0.97] cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Muat Ulang Katalog
-          </button>
-        </div>
-      ) : catalogLoading ? (
-        <div className="mt-8 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-          {[1, 2, 3, 4, 5, 6].map((i) => (
-            <div
-              key={i}
-              className="h-72 rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#F4F4F4] dark:bg-[#1C1C1C] animate-pulse"
-            />
-          ))}
-        </div>
-      ) : filteredProducts.length === 0 ? (
+      {filteredProducts.length === 0 ? (
         <div className="mt-12 py-16 px-6 rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C] shadow-[0_2px_10px_rgba(17,17,17,0.04)] text-center">
           <p className="font-display text-lg font-bold text-[#111111] dark:text-[#FFFFFF]">
             Produk tidak ditemukan

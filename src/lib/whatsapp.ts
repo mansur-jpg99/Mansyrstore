@@ -63,7 +63,7 @@ export function validateProductForWhatsApp(
   const rawPrice = Number(activeDuration.price ?? product.basePrice ?? 0);
   const unitPrice = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : 0;
   const durationStock =
-    product.stockByDuration?.[durationMonths] ?? product.totalStock ?? 0;
+    product.stockByDuration?.[durationMonths] ?? product.totalStock ?? 99;
 
   const isAuto = product.deliveryType === 'auto';
   const maxQuantity = isAuto && durationStock > 0 ? Math.min(20, durationStock) : 20;
@@ -176,6 +176,33 @@ export function validateProductForWhatsApp(
   };
 }
 
+export function buildProductPurchaseUrl(
+  product: Product,
+  selectedDuration?: ProductDuration | null,
+  rawQuantity = 1,
+): string {
+  if (product.purchaseUrl && /^https?:\/\//i.test(product.purchaseUrl.trim())) {
+    return product.purchaseUrl.trim();
+  }
+
+  const validation = validateProductForWhatsApp(product, selectedDuration, rawQuantity);
+  const lines = [
+    'Halo MansyrStoree,',
+    '',
+    'Saya tertarik untuk membeli produk berikut:',
+    `• Produk: ${product.name}`,
+    `• Paket: ${product.accountType || 'Paket Resmi'}`,
+    `• Durasi: ${validation.durationLabel}`,
+    `• Jumlah: ${validation.quantity}`,
+    `• Harga Satuan: ${formatWhatsAppIDR(validation.unitPrice)}`,
+    `• Total Estimasi: ${formatWhatsAppIDR(validation.totalPrice)}`,
+    '',
+    'Mohon informasi tautan/detail pembelian lebih lanjut. Terima kasih.',
+  ];
+
+  return `${OFFICIAL_WHATSAPP_BASE_URL}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
 export function buildWhatsAppChatAdminUrl(
   product?: Product | null,
   durationLabel?: string,
@@ -184,14 +211,14 @@ export function buildWhatsAppChatAdminUrl(
     ? [
         'Halo Tim Bantuan MansyrStoree,',
         '',
-        `Saya membutuhkan informasi bantuan terkait produk ${product.name}${durationLabel ? ` (${durationLabel})` : ''}.`,
+        `Saya membutuhkan informasi terkait produk ${product.name}${durationLabel ? ` (${durationLabel})` : ''}.`,
         '',
         'Terima kasih.',
       ].join('\n')
     : [
         'Halo Tim Bantuan MansyrStoree,',
         '',
-        'Saya ingin bertanya mengenai layanan dan bantuan transaksi di MansyrStoree.',
+        'Saya ingin bertanya mengenai katalog produk dan informasi pembelian di MansyrStoree.',
         '',
         'Terima kasih.',
       ].join('\n');

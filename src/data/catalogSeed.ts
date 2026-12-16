@@ -1,25 +1,12 @@
-import { eq, notInArray } from 'drizzle-orm';
-import { createPool, db } from './index.ts';
-import {
-  categories,
-  products,
-  siteSettings,
-  vouchers,
-} from './schema.ts';
-
-let seedPromise: Promise<void> | null = null;
-
-export async function ensureSeeded(): Promise<void> {
-  if (!seedPromise) {
-    seedPromise = runSeed().catch((err) => {
-      seedPromise = null;
-      throw err;
-    });
-  }
-  return seedPromise;
+export interface SeedCategoryDef {
+  slug: string;
+  name: string;
+  description: string;
+  imageUrl: string;
+  sortOrder: number;
 }
 
-interface SeedVariantDef {
+export interface SeedVariantDef {
   categorySlug: string;
   slug: string;
   name: string;
@@ -33,9 +20,10 @@ interface SeedVariantDef {
   accountType: string;
   warrantyInfo: string;
   termsOfUse: string;
+  purchaseUrl?: string;
 }
 
-const CATEGORY_DEFS = [
+export const CATEGORY_DEFS: SeedCategoryDef[] = [
   {
     slug: 'ai-kerja',
     name: 'AI & Kerja',
@@ -73,11 +61,10 @@ const CATEGORY_DEFS = [
   },
 ];
 
-// 26 Official Product Variants — seeded in Draft with official IDR prices and stock = 0
-// until the store administrator sets stock and activates each variant.
-const VARIANT_DEFS: SeedVariantDef[] = [
+// 26 Official Product Variants with official IDR prices and logos
+export const VARIANT_DEFS: SeedVariantDef[] = [
   // ========================
-  // KATEGORI DESAIN (1–9)
+  // KATEGORI DESAIN (1-9)
   // ========================
   {
     categorySlug: 'desain',
@@ -225,7 +212,7 @@ const VARIANT_DEFS: SeedVariantDef[] = [
   },
 
   // ========================
-  // KATEGORI STREAMING (10–19)
+  // KATEGORI STREAMING (10-19)
   // ========================
   {
     categorySlug: 'streaming',
@@ -389,7 +376,7 @@ const VARIANT_DEFS: SeedVariantDef[] = [
   },
 
   // ========================
-  // KATEGORI AI & KERJA (20–23)
+  // KATEGORI AI & KERJA (20-23)
   // ========================
   {
     categorySlug: 'ai-kerja',
@@ -477,7 +464,7 @@ const VARIANT_DEFS: SeedVariantDef[] = [
   },
 
   // ========================
-  // KATEGORI PRODUKTIVITAS (25–26)
+  // KATEGORI PRODUKTIVITAS (25-26)
   // ========================
   {
     categorySlug: 'produktivitas',
@@ -513,396 +500,89 @@ const VARIANT_DEFS: SeedVariantDef[] = [
   },
 ];
 
-async function upsertCategories() {
-  for (const catDef of CATEGORY_DEFS) {
-    await db
-      .insert(categories)
-      .values({
-        slug: catDef.slug,
-        name: catDef.name,
-        description: catDef.description,
-        imageUrl: catDef.imageUrl,
-        sortOrder: catDef.sortOrder,
-        isActive: true,
-      })
-      .onConflictDoUpdate({
-        target: categories.slug,
-        set: {
-          name: catDef.name,
-          description: catDef.description,
-          imageUrl: catDef.imageUrl,
-          sortOrder: catDef.sortOrder,
-          isActive: true,
-        },
-      });
-  }
+import type { Category, Product } from '../types/store.ts';
 
-  const allCats = await db.select().from(categories);
-  return new Map(allCats.map((c) => [c.slug, c.id]));
-}
+export function getCanonicalCatalog(): {
+  categories: Category[];
+  products: Product[];
+  settings: Record<string, string>;
+} {
+  const categories: Category[] = CATEGORY_DEFS.map((def, idx) => ({
+    id: idx + 1,
+    slug: def.slug,
+    name: def.name,
+    description: def.description,
+    imageUrl: def.imageUrl,
+    sortOrder: def.sortOrder,
+    isActive: true,
+  }));
 
-export async function seedVariantCatalog(): Promise<void> {
-  const catMap = await upsertCategories();
-  const variantSlugs = VARIANT_DEFS.map((v) => v.slug);
+  const categoryIdBySlug = new Map(categories.map((c) => [c.slug, c.id]));
 
-  // Preserve all existing database records (do NOT delete legacy rows):
-  // simply mark pre-v3 legacy rows as archived so the active catalog reflects the exact 26 variants.
-  await db
-    .update(products)
-    .set({
-      isActive: false,
-      status: 'archived',
-      updatedAt: new Date(),
-    })
-    .where(notInArray(products.slug, variantSlugs));
+  const products: Product[] = VARIANT_DEFS.map((variant, idx) => {
+    const categoryId = categoryIdBySlug.get(variant.categorySlug) || 1;
+    const isBestseller = [
+      'capcut-pro-1-bulan',
+      'canva-pro-1-bulan',
+      'netflix-premium-1-bulan',
+      'youtube-premium-1-bulan',
+      'chatgpt-plus-1-bulan',
+      'spotify-premium-1-bulan',
+    ].includes(variant.slug);
 
-  const existingRows = await db.select().from(products);
-  const bySlug = new Map(existingRows.map((p) => [p.slug, p]));
+    const warrantyInfo =
+      variant.warrantyInfo === 'Ditetapkan admin saat aktif'
+        ? `Garansi penuh selama masa aktif ${variant.durationLabel}.`
+        : variant.warrantyInfo;
 
-  for (const variant of VARIANT_DEFS) {
-    const categoryId = catMap.get(variant.categorySlug)!;
-    const durationsJson = JSON.stringify([
-      {
-        label: variant.durationLabel,
-        months: variant.durationMonths,
-        price: variant.price,
-        skuSuffix: variant.skuSuffix,
-      },
-    ]);
+    const description = variant.description
+      .replace(/Harga,?\s*stok,?\s*(dan\s*)?(detail\s*|ketentuan\s*|mekanisme\s*|metode\s*)?aktivasi\s*(resmi\s*)?ditetapkan administrator[^.]*\./gi, 'Produk digital resmi siap dipesan melalui tombol Beli Sekarang dengan dukungan bantuan aktif.')
+      .replace(/Harga\s*dan\s*stok\s*ditetapkan administrator[^.]*\./gi, 'Produk digital resmi siap dipesan melalui tombol Beli Sekarang dengan dukungan bantuan aktif.')
+      .replace(/ketentuan\s*penggunaan\s*ditetapkan administrator[^.]*\./gi, 'ketentuan penggunaan resmi yang berlaku.');
 
-    const payload = {
+    return {
+      id: idx + 1,
       categoryId,
       slug: variant.slug,
       name: variant.name,
       shortDesc: variant.shortDesc,
-      description: variant.description,
+      description,
       imageUrl: variant.imageUrl,
       basePrice: variant.price,
       originalPrice: null,
-      durationsJson,
-      warrantyInfo: variant.warrantyInfo,
+      durations: [
+        {
+          label: variant.durationLabel,
+          months: variant.durationMonths,
+          price: variant.price,
+          skuSuffix: variant.skuSuffix,
+        },
+      ],
+      warrantyInfo,
       accountType: variant.accountType,
       packageLabel: variant.durationLabel,
       termsOfUse: variant.termsOfUse,
-      deliveryType: 'manual' as const,
-      status: 'available' as const,
-      isBestseller: false,
-      isNew: true,
+      deliveryType: 'manual',
+      isBestseller,
+      isNew: false,
       isActive: true,
-      soldCount: 0,
-      updatedAt: new Date(),
+      status: 'available',
+      soldCount: Math.max(12, 120 - idx * 3),
+      stockByDuration: { [variant.durationMonths]: 99 },
+      totalStock: 99,
+      purchaseUrl: variant.purchaseUrl,
     };
+  });
 
-    const existing = bySlug.get(variant.slug);
-    if (existing) {
-      await db
-        .update(products)
-        .set(payload)
-        .where(eq(products.id, existing.id));
-    } else {
-      await db.insert(products).values(payload);
-    }
-  }
+  return {
+    categories,
+    products,
+    settings: {
+      store_name: 'MansyrStoree',
+      store_tagline: 'YOUR DIGITAL NEEDS, ONE SMART STORE.',
+      support_email: 'support@mansyrstore.id',
+      support_whatsapp: '+62 814-5914-1989',
+    },
+  };
 }
 
-async function ensureSchema(): Promise<void> {
-  const pool = createPool();
-  const check = await pool.query<{
-    has_products: string | null;
-    has_categories: string | null;
-    has_customer_orders: string | null;
-  }>(
-    `SELECT
-      to_regclass('public.products')::text AS has_products,
-      to_regclass('public.categories')::text AS has_categories,
-      to_regclass('public.customer_orders')::text AS has_customer_orders`,
-  );
-  const row = check.rows[0];
-  if (row?.has_products && row?.has_categories && row?.has_customer_orders) {
-    return;
-  }
-
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id SERIAL PRIMARY KEY,
-      uid TEXT NOT NULL UNIQUE,
-      email TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL DEFAULT '',
-      phone TEXT NOT NULL DEFAULT '',
-      password_hash TEXT,
-      email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-      verification_token TEXT,
-      reset_token TEXT,
-      reset_token_expires TIMESTAMP,
-      role TEXT NOT NULL DEFAULT 'customer',
-      avatar_url TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS categories (
-      id SERIAL PRIMARY KEY,
-      slug TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      image_url TEXT NOT NULL DEFAULT '',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS products (
-      id SERIAL PRIMARY KEY,
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      slug TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      short_desc TEXT NOT NULL DEFAULT '',
-      description TEXT NOT NULL,
-      image_url TEXT NOT NULL DEFAULT '',
-      base_price INTEGER NOT NULL,
-      original_price INTEGER,
-      durations_json TEXT NOT NULL,
-      warranty_info TEXT NOT NULL DEFAULT 'Garansi penuh selama masa aktif langganan.',
-      account_type TEXT NOT NULL DEFAULT 'Private',
-      package_label TEXT NOT NULL DEFAULT '1 Bulan',
-      terms_of_use TEXT NOT NULL DEFAULT '',
-      delivery_type TEXT NOT NULL DEFAULT 'auto',
-      is_bestseller BOOLEAN NOT NULL DEFAULT FALSE,
-      is_new BOOLEAN NOT NULL DEFAULT FALSE,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      status TEXT NOT NULL DEFAULT 'available',
-      sold_count INTEGER NOT NULL DEFAULT 0,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS product_inventory (
-      id SERIAL PRIMARY KEY,
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      duration_months INTEGER NOT NULL DEFAULT 1,
-      credential_payload TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'available',
-      order_item_id INTEGER,
-      delivered_at TIMESTAMP,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS vouchers (
-      id SERIAL PRIMARY KEY,
-      code TEXT NOT NULL UNIQUE,
-      description TEXT NOT NULL DEFAULT '',
-      discount_type TEXT NOT NULL DEFAULT 'percent',
-      discount_value INTEGER NOT NULL,
-      min_purchase INTEGER NOT NULL DEFAULT 0,
-      max_discount INTEGER,
-      usage_limit INTEGER NOT NULL DEFAULT 100,
-      used_count INTEGER NOT NULL DEFAULT 0,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      expires_at TIMESTAMP,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS orders (
-      id SERIAL PRIMARY KEY,
-      order_number TEXT NOT NULL UNIQUE,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      customer_name TEXT NOT NULL,
-      customer_email TEXT NOT NULL,
-      customer_phone TEXT NOT NULL DEFAULT '',
-      subtotal INTEGER NOT NULL,
-      discount_amount INTEGER NOT NULL DEFAULT 0,
-      voucher_code TEXT,
-      total_amount INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending_payment',
-      payment_method TEXT NOT NULL DEFAULT 'midtrans_qris',
-      delivery_status TEXT NOT NULL DEFAULT 'awaiting_payment',
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS order_items (
-      id SERIAL PRIMARY KEY,
-      order_id INTEGER NOT NULL REFERENCES orders(id),
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      product_name TEXT NOT NULL,
-      duration_label TEXT NOT NULL,
-      duration_months INTEGER NOT NULL DEFAULT 1,
-      quantity INTEGER NOT NULL DEFAULT 1,
-      unit_price INTEGER NOT NULL,
-      subtotal INTEGER NOT NULL,
-      delivered_credentials TEXT,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS payments (
-      id SERIAL PRIMARY KEY,
-      order_id INTEGER NOT NULL REFERENCES orders(id),
-      provider TEXT NOT NULL DEFAULT 'midtrans',
-      external_ref TEXT NOT NULL UNIQUE,
-      payment_type TEXT NOT NULL DEFAULT 'qris',
-      amount INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      snap_token TEXT,
-      snap_redirect_url TEXT,
-      va_number TEXT,
-      qr_string TEXT,
-      signature_verified BOOLEAN NOT NULL DEFAULT FALSE,
-      raw_webhook_json TEXT,
-      paid_at TIMESTAMP,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS subscriptions (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      order_id INTEGER NOT NULL REFERENCES orders(id),
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      product_name TEXT NOT NULL,
-      duration_label TEXT NOT NULL,
-      credentials TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active',
-      starts_at TIMESTAMP NOT NULL,
-      expires_at TIMESTAMP NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS notifications (
-      id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id),
-      title TEXT NOT NULL,
-      message TEXT NOT NULL,
-      type TEXT NOT NULL DEFAULT 'order',
-      is_read BOOLEAN NOT NULL DEFAULT FALSE,
-      link TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS admin_logs (
-      id SERIAL PRIMARY KEY,
-      admin_user_id INTEGER NOT NULL REFERENCES users(id),
-      admin_email TEXT NOT NULL,
-      action TEXT NOT NULL,
-      target_type TEXT NOT NULL,
-      target_id TEXT NOT NULL DEFAULT '',
-      details TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS site_settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS carts (
-      id SERIAL PRIMARY KEY,
-      session_key TEXT NOT NULL UNIQUE,
-      user_id INTEGER REFERENCES users(id),
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS cart_items (
-      id SERIAL PRIMARY KEY,
-      cart_id INTEGER NOT NULL REFERENCES carts(id) ON DELETE CASCADE,
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      duration_label TEXT NOT NULL,
-      duration_months INTEGER NOT NULL DEFAULT 1,
-      quantity INTEGER NOT NULL DEFAULT 1,
-      unit_price INTEGER NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS customer_orders (
-      id SERIAL PRIMARY KEY,
-      order_number TEXT NOT NULL UNIQUE,
-      user_id INTEGER REFERENCES users(id),
-      session_key TEXT NOT NULL DEFAULT '',
-      customer_name TEXT NOT NULL,
-      customer_whatsapp TEXT NOT NULL,
-      customer_email TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      total_amount INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'MENUNGGU PEMBAYARAN',
-      payment_method TEXT NOT NULL DEFAULT 'midtrans_snap',
-      midtrans_status TEXT NOT NULL DEFAULT 'pending',
-      snap_token TEXT,
-      snap_redirect_url TEXT,
-      va_number TEXT,
-      qr_string TEXT,
-      signature_verified BOOLEAN NOT NULL DEFAULT FALSE,
-      raw_webhook_json TEXT,
-      idempotency_key TEXT,
-      paid_at TIMESTAMP,
-      whatsapp_opened BOOLEAN NOT NULL DEFAULT FALSE,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS customer_order_items (
-      id SERIAL PRIMARY KEY,
-      customer_order_id INTEGER NOT NULL REFERENCES customer_orders(id) ON DELETE CASCADE,
-      product_id INTEGER NOT NULL REFERENCES products(id),
-      product_name TEXT NOT NULL,
-      duration_label TEXT NOT NULL,
-      duration_months INTEGER NOT NULL DEFAULT 1,
-      quantity INTEGER NOT NULL DEFAULT 1,
-      unit_price INTEGER NOT NULL,
-      subtotal INTEGER NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
-    );
-  `);
-}
-
-async function runSeed(): Promise<void> {
-  await ensureSchema();
-
-  const migrationFlag = await db
-    .select()
-    .from(siteSettings)
-    .where(eq(siteSettings.key, 'catalog_v3_variants_migrated'))
-    .limit(1);
-
-  if (migrationFlag.length === 0) {
-    await seedVariantCatalog();
-
-    await db
-      .insert(vouchers)
-      .values([
-        {
-          code: 'MANSYR10',
-          description: 'Diskon 10% untuk semua voucher & lisensi digital resmi MansyrStoree.',
-          discountType: 'percent',
-          discountValue: 10,
-          minPurchase: 10000,
-          maxDiscount: 50000,
-          usageLimit: 500,
-          usedCount: 0,
-          isActive: true,
-        },
-        {
-          code: 'HEMAT5K',
-          description: 'Potongan langsung Rp5.000 untuk transaksi minimal Rp20.000.',
-          discountType: 'fixed',
-          discountValue: 5000,
-          minPurchase: 20000,
-          maxDiscount: 5000,
-          usageLimit: 300,
-          usedCount: 0,
-          isActive: true,
-        },
-      ])
-      .onConflictDoNothing();
-
-    await db
-      .insert(siteSettings)
-      .values([
-        { key: 'store_name', value: 'MansyrStoree' },
-        { key: 'store_tagline', value: 'YOUR DIGITAL NEEDS, ONE SMART STORE.' },
-        { key: 'support_email', value: 'support@mansyrstore.id' },
-        { key: 'support_whatsapp', value: '+62 814-5914-1989' },
-        {
-          key: 'announcement_text',
-          value: 'MansyrStoree · YOUR DIGITAL NEEDS, ONE SMART STORE.',
-        },
-        { key: 'catalog_v3_variants_migrated', value: 'true' },
-      ])
-      .onConflictDoNothing();
-
-    await db
-      .insert(siteSettings)
-      .values({ key: 'catalog_v3_variants_migrated', value: 'true' })
-      .onConflictDoUpdate({
-        target: siteSettings.key,
-        set: { value: 'true', updatedAt: new Date() },
-      });
-  }
-}

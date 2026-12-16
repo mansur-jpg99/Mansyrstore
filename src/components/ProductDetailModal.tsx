@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  ArrowRight,
   Check,
   ExternalLink,
   FileText,
@@ -12,14 +11,16 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatIDR } from '../lib/format.ts';
-import { validateProductForWhatsApp } from '../lib/whatsapp.ts';
+import {
+  buildProductPurchaseUrl,
+  validateProductForWhatsApp,
+} from '../lib/whatsapp.ts';
 
 export function ProductDetailModal() {
   const {
     detailModalProduct,
     setDetailModalProduct,
     categories,
-    startDirectCheckout,
     navigate,
   } = useStore();
 
@@ -47,6 +48,7 @@ export function ProductDetailModal() {
 
   const isDraft = validation.reason === 'draft' || validation.reason === 'inactive';
   const isAvailable = validation.isPurchasable;
+  const purchaseUrl = buildProductPurchaseUrl(product, activeDuration, safeQuantity);
 
   const updateQty = (next: number) => {
     if (!Number.isFinite(next)) {
@@ -69,7 +71,7 @@ export function ProductDetailModal() {
         aria-labelledby="pdp-modal-title"
         className="relative z-10 w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C] shadow-2xl"
       >
-        {/* Top Visual Header with Consistent White Rounded Logo Box */}
+        {/* Top Visual Header */}
         <div className="relative p-6 bg-gradient-to-r from-[#1E45FB] to-[#1636d4] text-[#FFFFFF] overflow-hidden">
           <div
             aria-hidden="true"
@@ -121,11 +123,7 @@ export function ProductDetailModal() {
                     : 'bg-red-600 text-[#FFFFFF]'
               }`}
             >
-              {isAvailable
-                ? product.deliveryType === 'manual'
-                  ? 'Tersedia'
-                  : `Tersedia (${validation.durationStock})`
-                : validation.statusLabel}
+              {isAvailable ? 'Tersedia' : validation.statusLabel}
             </span>
           </div>
         </div>
@@ -228,11 +226,7 @@ export function ProductDetailModal() {
                               : 'text-red-500 dark:text-red-400'
                         }`}
                       >
-                        {durCheck.isPurchasable
-                          ? product.deliveryType === 'manual'
-                            ? 'Tersedia'
-                            : `Stok ${durCheck.durationStock}`
-                          : durCheck.statusLabel}
+                        {durCheck.isPurchasable ? 'Tersedia' : durCheck.statusLabel}
                       </span>
                     </div>
                   </button>
@@ -241,18 +235,18 @@ export function ProductDetailModal() {
             </div>
           </div>
 
-          {/* Pilihan Jumlah Pembelian & Perhitungan Total Harga Otomatis */}
+          {/* Pilihan Jumlah & Estimasi Harga */}
           <div className="p-4 rounded-xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#F4F4F4] dark:bg-[#111111] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <span className="text-xs font-bold text-[#111111] dark:text-[#FFFFFF]">
-                Jumlah Pembelian
+                Jumlah Paket
               </span>
               <div className="inline-flex items-center rounded-xl border border-[#E5E5E5] dark:border-zinc-700 bg-[#FFFFFF] dark:bg-[#1C1C1C] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => updateQty(safeQuantity - 1)}
                   disabled={safeQuantity <= 1}
-                  aria-label="Kurangi jumlah pembelian"
+                  aria-label="Kurangi jumlah paket"
                   className="w-9 h-9 inline-flex items-center justify-center text-[#111111] dark:text-[#FFFFFF] hover:bg-[#F4F4F4] dark:hover:bg-zinc-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Minus className="w-3.5 h-3.5" />
@@ -263,14 +257,14 @@ export function ProductDetailModal() {
                   max={validation.maxQuantity}
                   value={safeQuantity}
                   onChange={(e) => updateQty(Number(e.target.value))}
-                  aria-label="Jumlah pembelian"
+                  aria-label="Jumlah paket"
                   className="w-12 h-9 text-center font-mono text-sm font-extrabold tabular-nums bg-transparent text-[#111111] dark:text-[#FFFFFF] focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => updateQty(safeQuantity + 1)}
                   disabled={safeQuantity >= validation.maxQuantity}
-                  aria-label="Tambah jumlah pembelian"
+                  aria-label="Tambah jumlah paket"
                   className="w-9 h-9 inline-flex items-center justify-center text-[#111111] dark:text-[#FFFFFF] hover:bg-[#F4F4F4] dark:hover:bg-zinc-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -280,7 +274,7 @@ export function ProductDetailModal() {
 
             <div className="sm:text-right">
               <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 block">
-                Total Harga ({safeQuantity} × {validation.unitPrice > 0 ? formatIDR(validation.unitPrice) : '-'})
+                Estimasi Total ({safeQuantity} × {validation.unitPrice > 0 ? formatIDR(validation.unitPrice) : '-'})
               </span>
               <span className="font-mono text-xl font-extrabold tabular-nums text-[#1E45FB] dark:text-[#CDF22B]">
                 {validation.totalPrice > 0 ? formatIDR(validation.totalPrice) : '-'}
@@ -310,17 +304,18 @@ export function ProductDetailModal() {
             </div>
           </div>
 
-          {/* Actions: Beli Sekarang (Direct to Checkout) & Tutup */}
+          {/* Actions: Beli Sekarang (Tautan Pembelian Langsung) & Tutup */}
           <div className="pt-4 border-t border-[#E5E5E5] dark:border-zinc-800 flex flex-col sm:flex-row gap-2.5">
             {isAvailable ? (
-              <button
-                type="button"
-                onClick={() => startDirectCheckout(product, activeDuration, safeQuantity)}
-                className="flex-1 h-11 px-5 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] whitespace-nowrap cursor-pointer"
+              <a
+                href={purchaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 h-11 px-5 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] whitespace-nowrap"
               >
                 <span>Beli Sekarang</span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              </a>
             ) : (
               <button
                 type="button"

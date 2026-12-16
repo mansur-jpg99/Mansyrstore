@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   Check,
+  ExternalLink,
   FileText,
   Minus,
   Plus,
@@ -10,7 +10,10 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatIDR } from '../lib/format.ts';
-import { validateProductForWhatsApp } from '../lib/whatsapp.ts';
+import {
+  buildProductPurchaseUrl,
+  validateProductForWhatsApp,
+} from '../lib/whatsapp.ts';
 
 export function ProductDetailPage() {
   const {
@@ -18,8 +21,6 @@ export function ProductDetailPage() {
     categories,
     selectedProductSlug,
     navigate,
-    startDirectCheckout,
-    catalogLoading,
   } = useStore();
 
   const product = products.find((p) => p.slug === selectedProductSlug) || products[0];
@@ -34,14 +35,6 @@ export function ProductDetailPage() {
       setQuantity(1);
     }
   }, [product?.id]);
-
-  if (catalogLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="h-96 rounded-2xl bg-[#F4F4F4] dark:bg-[#1C1C1C] animate-pulse" />
-      </div>
-    );
-  }
 
   if (!product) {
     return (
@@ -68,6 +61,7 @@ export function ProductDetailPage() {
 
   const isDraft = validation.reason === 'draft' || validation.reason === 'inactive';
   const isAvailable = validation.isPurchasable;
+  const purchaseUrl = buildProductPurchaseUrl(product, activeDuration, safeQuantity);
 
   const updateQty = (next: number) => {
     if (!Number.isFinite(next)) {
@@ -120,13 +114,13 @@ export function ProductDetailPage() {
               </div>
               <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
                 {product.termsOfUse ||
-                  'Gunakan akun sesuai batas perangkat resmi dan jangan mengubah kredensial utama apabila berlaku.'}
+                  'Gunakan akun sesuai batas perangkat resmi dan ketentuan layanan aplikasi.'}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Contiguous Purchase Module Right */}
+        {/* Contiguous Info & Direct Purchase Link Module Right */}
         <div className="lg:col-span-6 rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C] shadow-[0_2px_10px_rgba(17,17,17,0.04)] p-6 sm:p-8">
           <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
             <span className="font-semibold text-[#1E45FB] dark:text-[#CDF22B]">
@@ -180,11 +174,7 @@ export function ProductDetailPage() {
                       : 'bg-red-600 text-[#FFFFFF]'
                 }`}
               >
-                {isAvailable
-                  ? product.deliveryType === 'auto'
-                    ? `Stok tersedia: ${validation.durationStock}`
-                    : 'Tersedia'
-                  : validation.statusLabel}
+                {isAvailable ? 'Tersedia' : validation.statusLabel}
               </span>
             </div>
 
@@ -218,21 +208,21 @@ export function ProductDetailPage() {
             </div>
           </div>
 
-          {/* Quantity & Automatic Total Calculation */}
+          {/* Quantity & Automatic Estimate */}
           <div className="mt-6 p-4 rounded-xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#F4F4F4] dark:bg-[#111111] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <label
                 htmlFor="pdp-quantity-input"
                 className="text-sm font-bold text-[#111111] dark:text-zinc-200"
               >
-                Jumlah Pembelian
+                Jumlah Paket
               </label>
               <div className="inline-flex items-center rounded-xl border border-[#E5E5E5] dark:border-zinc-700 bg-[#FFFFFF] dark:bg-[#1C1C1C] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => updateQty(safeQuantity - 1)}
                   disabled={safeQuantity <= 1}
-                  aria-label="Kurangi jumlah pembelian"
+                  aria-label="Kurangi jumlah paket"
                   className="w-10 h-10 inline-flex items-center justify-center text-[#111111] dark:text-[#FFFFFF] hover:bg-[#F4F4F4] dark:hover:bg-zinc-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Minus className="w-4 h-4" />
@@ -250,7 +240,7 @@ export function ProductDetailPage() {
                   type="button"
                   onClick={() => updateQty(safeQuantity + 1)}
                   disabled={safeQuantity >= validation.maxQuantity}
-                  aria-label="Tambah jumlah pembelian"
+                  aria-label="Tambah jumlah paket"
                   className="w-10 h-10 inline-flex items-center justify-center text-[#111111] dark:text-[#FFFFFF] hover:bg-[#F4F4F4] dark:hover:bg-zinc-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Plus className="w-4 h-4" />
@@ -260,7 +250,7 @@ export function ProductDetailPage() {
 
             <div className="sm:text-right">
               <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 block">
-                Total Harga ({safeQuantity} × {validation.unitPrice > 0 ? formatIDR(validation.unitPrice) : '-'})
+                Estimasi Total ({safeQuantity} × {validation.unitPrice > 0 ? formatIDR(validation.unitPrice) : '-'})
               </span>
               <span className="font-mono text-2xl font-extrabold tabular-nums text-[#1E45FB] dark:text-[#CDF22B]">
                 {validation.totalPrice > 0 ? formatIDR(validation.totalPrice) : '-'}
@@ -268,17 +258,18 @@ export function ProductDetailPage() {
             </div>
           </div>
 
-          {/* Primary Action: Beli Sekarang (Direct to Checkout) */}
+          {/* Primary Action: Beli Sekarang (Tautan Pembelian Langsung) */}
           <div className="mt-7 flex flex-col sm:flex-row gap-3">
             {isAvailable ? (
-              <button
-                type="button"
-                onClick={() => startDirectCheckout(product, activeDuration, safeQuantity)}
-                className="flex-1 h-12 px-6 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] whitespace-nowrap cursor-pointer"
+              <a
+                href={purchaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 h-12 px-6 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-all duration-200 active:scale-[0.97] whitespace-nowrap"
               >
                 <span>Beli Sekarang</span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              </a>
             ) : (
               <button
                 type="button"

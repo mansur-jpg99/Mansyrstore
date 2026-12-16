@@ -1,8 +1,11 @@
 import { useState } from 'react';
-import { ArrowRight, Info, Layers } from 'lucide-react';
+import { ExternalLink, Info, Layers } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatIDR } from '../lib/format.ts';
-import { validateProductForWhatsApp } from '../lib/whatsapp.ts';
+import {
+  buildProductPurchaseUrl,
+  validateProductForWhatsApp,
+} from '../lib/whatsapp.ts';
 import type { Product } from '../types/store.ts';
 
 export function ProductCard({
@@ -12,7 +15,7 @@ export function ProductCard({
   product: Product;
   categoryName: string;
 }) {
-  const { setDetailModalProduct, startDirectCheckout } = useStore();
+  const { setDetailModalProduct } = useStore();
   const [imgError, setImgError] = useState(false);
 
   const firstDuration = product.durations[0] || {
@@ -25,11 +28,7 @@ export function ProductCard({
   const validation = validateProductForWhatsApp(product, firstDuration, 1);
   const isDraft = validation.reason === 'draft' || validation.reason === 'inactive';
   const isBuyable = validation.isPurchasable;
-
-  const handleBuyNow = () => {
-    if (!isBuyable) return;
-    startDirectCheckout(product, firstDuration, 1);
-  };
+  const purchaseUrl = buildProductPurchaseUrl(product, firstDuration, 1);
 
   return (
     <article
@@ -90,7 +89,7 @@ export function ProductCard({
           {product.shortDesc}
         </p>
 
-        {/* Durasi & Garansi */}
+        {/* Durasi & Paket */}
         <div className="mt-3 pt-2.5 border-t border-[#E5E5E5] dark:border-zinc-800 space-y-1 text-[11px] text-zinc-500 dark:text-zinc-400">
           <div className="flex items-center justify-between gap-2">
             <span>Durasi</span>
@@ -104,15 +103,9 @@ export function ProductCard({
               {product.accountType || 'Paket Resmi'}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <span>Garansi</span>
-            <span className="font-semibold text-[#111111] dark:text-zinc-200 truncate">
-              {product.warrantyInfo}
-            </span>
-          </div>
         </div>
 
-        {/* Harga, Status Stok, Beli Sekarang (menuju Checkout), & Lihat Detail */}
+        {/* Harga, Beli Sekarang (Tautan Pembelian Langsung), & Lihat Detail */}
         <div className="mt-auto pt-3 border-t border-[#E5E5E5] dark:border-zinc-800 flex flex-col gap-2">
           <div className="flex items-baseline justify-between gap-2">
             {validation.unitPrice > 0 ? (
@@ -138,27 +131,22 @@ export function ProductCard({
                     : 'text-red-600 dark:text-red-400'
               }`}
             >
-              {isDraft
-                ? 'Belum aktif'
-                : isBuyable
-                  ? product.deliveryType === 'manual'
-                    ? 'Siap Order'
-                    : `Stok ${validation.durationStock}`
-                  : 'Stok 0'}
+              {isDraft ? 'Belum aktif' : isBuyable ? 'Siap Order' : 'Habis'}
             </span>
           </div>
 
           <div className="flex flex-col gap-1.5">
             {isBuyable ? (
-              <button
-                type="button"
-                onClick={handleBuyNow}
+              <a
+                href={purchaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 aria-label={`Beli Sekarang ${product.name}`}
-                className="w-full h-9 px-3 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_6px_16px_rgba(205,242,43,0.45)] text-[#111111] text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all duration-200 active:scale-[0.97] whitespace-nowrap cursor-pointer"
+                className="w-full h-9 px-3 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_6px_16px_rgba(205,242,43,0.45)] text-[#111111] text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all duration-200 active:scale-[0.97] whitespace-nowrap"
               >
                 <span>Beli Sekarang</span>
-                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-              </button>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              </a>
             ) : (
               <button
                 type="button"

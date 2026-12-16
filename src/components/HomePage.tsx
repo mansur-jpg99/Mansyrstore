@@ -1,33 +1,35 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   Info,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatIDR } from '../lib/format.ts';
 import { matchesProductSearch } from '../lib/search.ts';
-import { validateProductForWhatsApp } from '../lib/whatsapp.ts';
+import {
+  buildProductPurchaseUrl,
+  validateProductForWhatsApp,
+} from '../lib/whatsapp.ts';
 import type { Product } from '../types/store.ts';
 import { ProductCard } from './ProductCard.tsx';
 
 const FAQS = [
   {
-    q: 'Bagaimana proses pemesanan produk digital di MansyrStoree?',
-    a: 'Klik tombol Beli Sekarang pada produk pilihan Anda untuk masuk ke halaman Checkout, isi nama dan nomor WhatsApp pembeli, periksa ringkasan pesanan, lalu klik Bayar Sekarang untuk membayar otomatis via Midtrans Snap.',
+    q: 'Bagaimana cara membeli produk di katalog MansyrStoree?',
+    a: 'Pilih produk digital yang Anda butuhkan, tinjau detail paket, durasi, dan harganya, lalu klik tombol Beli Sekarang. Anda akan langsung diarahkan ke tautan pembelian produk tersebut tanpa perlu login atau membuat akun.',
   },
   {
-    q: 'Metode pembayaran apa saja yang tersedia di MansyrStoree?',
-    a: 'Pembayaran diproses otomatis melalui Midtrans Snap yang mendukung QRIS, e-Wallet (GoPay, ShopeePay), dan Virtual Account bank secara aman dan terverifikasi otomatis.',
+    q: 'Apakah pengunjung perlu login atau mendaftar akun terlebih dahulu?',
+    a: 'Tidak perlu. Seluruh katalog MansyrStoree dapat dilihat dan diakses langsung oleh semua pengunjung tanpa pendaftaran atau login akun.',
   },
   {
-    q: 'Apakah produk di MansyrStoree memiliki garansi?',
-    a: 'Setiap produk menampilkan informasi garansi secara transparan sesuai masa aktif paket yang dipilih. Kendala akses dapat dilaporkan langsung ke kontak bantuan resmi kami.',
+    q: 'Ke mana saya dapat menghubungi jika membutuhkan bantuan?',
+    a: 'Anda dapat menghubungi tim bantuan MansyrStoree melalui WhatsApp resmi di +62 814-5914-1989 atau email ke support@mansyrstore.id pada jam layanan 08.00 – 22.00 WIB.',
   },
 ];
 
@@ -41,10 +43,6 @@ export function HomePage() {
     searchQuery,
     setSearchQuery,
     setDetailModalProduct,
-    startDirectCheckout,
-    catalogLoading,
-    catalogError,
-    refreshCatalog,
   } = useStore();
 
   const [heroIndex, setHeroIndex] = useState(0);
@@ -91,6 +89,9 @@ export function HomePage() {
   const activeHeroValidation = activeHero
     ? validateProductForWhatsApp(activeHero, activeHero.durations[0], 1)
     : null;
+  const activeHeroPurchaseUrl = activeHero
+    ? buildProductPurchaseUrl(activeHero, activeHero.durations[0], 1)
+    : '#';
   const nextHero =
     heroSlides.length > 1
       ? heroSlides[(heroIndex + 1) % heroSlides.length]
@@ -118,22 +119,16 @@ export function HomePage() {
       )}
 
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-8">
-        {/* HERO SECTION: Lime Green + Electric Blue Featured Banner & White Recommendation Card */}
-        {catalogLoading ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-8 h-[320px] sm:h-[360px] rounded-2xl bg-[#F4F4F4] dark:bg-[#1C1C1C] animate-pulse" />
-            <div className="lg:col-span-4 h-[320px] sm:h-[360px] rounded-2xl bg-[#F4F4F4] dark:bg-[#1C1C1C] animate-pulse" />
-          </div>
-        ) : activeHero ? (
+        {/* HERO SECTION */}
+        {activeHero ? (
           <section
             aria-label="Produk Unggulan"
             onMouseEnter={() => setPaused(true)}
             onMouseLeave={() => setPaused(false)}
             className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch"
           >
-            {/* Left: Main Featured Banner (Electric Blue + Lime Green Geometric Combination) */}
+            {/* Left: Main Featured Banner */}
             <div className="lg:col-span-8 relative rounded-2xl overflow-hidden border border-[#1E45FB]/20 bg-[#1E45FB] min-h-[320px] sm:min-h-[360px] flex flex-col justify-between p-6 sm:p-8 shadow-[0_12px_32px_rgba(30,69,251,0.16)]">
-              {/* Geometric Decorative Elements (Lime & Deep Blue shapes) */}
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute -right-14 -top-14 w-64 h-64 rounded-full bg-[#CDF22B] opacity-90"
@@ -147,7 +142,7 @@ export function HomePage() {
                 className="pointer-events-none absolute right-10 bottom-8 w-24 h-24 rounded-2xl -rotate-6 border-4 border-[#CDF22B]/70"
               />
 
-              {/* Official Product Logo Box Framed on Right */}
+              {/* Official Product Logo Box */}
               <div className="hidden sm:flex items-center justify-center absolute right-7 top-1/2 -translate-y-1/2 w-44 h-44 rounded-2xl border-2 border-[#CDF22B] shadow-xl bg-[#FFFFFF] p-6">
                 <img
                   src={activeHero.imageUrl}
@@ -157,7 +152,7 @@ export function HomePage() {
                 />
               </div>
 
-              {/* Top row: Category & Carousel Arrows */}
+              {/* Top row */}
               <div className="relative z-10 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded-md bg-[#CDF22B] text-[#111111] font-bold">
@@ -173,11 +168,9 @@ export function HomePage() {
                     }`}
                   >
                     {isProductAvailable(activeHero)
-                      ? activeHero.deliveryType === 'manual'
-                        ? 'Tersedia'
-                        : `Tersedia (${activeHero.totalStock})`
+                      ? 'Tersedia'
                       : activeHero.status === 'draft' || activeHero.basePrice <= 0
-                        ? 'Draft · Belum Tersedia'
+                        ? 'Belum Tersedia'
                         : 'Habis'}
                   </span>
                 </div>
@@ -206,7 +199,7 @@ export function HomePage() {
                 )}
               </div>
 
-              {/* Center: Bold Title, Short Desc & Metadata */}
+              {/* Center */}
               <div className="relative z-10 my-5 max-w-lg sm:pr-4">
                 <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance">
                   {activeHero.name}
@@ -217,13 +210,13 @@ export function HomePage() {
 
                 <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/80">
                   <span>
-                    Jenis Akun:{' '}
+                    Paket:{' '}
                     <strong className="text-white font-bold">
-                      {activeHero.accountType || 'Private'}
+                      {activeHero.accountType || 'Paket Resmi'}
                     </strong>
                   </span>
                   <span>
-                    Paket:{' '}
+                    Durasi:{' '}
                     <strong className="text-white font-bold">
                       {activeHero.packageLabel || activeHero.durations[0]?.label}
                     </strong>
@@ -237,7 +230,7 @@ export function HomePage() {
                 </div>
               </div>
 
-              {/* Bottom: High-Contrast Price, Lime CTA Button & Indicators */}
+              {/* Bottom */}
               <div className="relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="px-3.5 py-1.5 rounded-xl bg-[#111111]/85">
@@ -255,16 +248,15 @@ export function HomePage() {
 
                   <div className="flex items-center gap-2 sm:ml-2">
                     {activeHeroValidation?.isPurchasable ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          startDirectCheckout(activeHero, activeHero.durations[0], 1)
-                        }
-                        className="h-11 px-5 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-all duration-200 active:scale-[0.97] shadow-sm whitespace-nowrap cursor-pointer"
+                      <a
+                        href={activeHeroPurchaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-11 px-5 rounded-xl bg-[#CDF22B] hover:bg-[#d8f64f] hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(205,242,43,0.4)] text-[#111111] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-all duration-200 active:scale-[0.97] shadow-sm whitespace-nowrap"
                       >
                         <span>Beli Sekarang</span>
-                        <ArrowRight className="w-4 h-4 shrink-0" />
-                      </button>
+                        <ExternalLink className="w-4 h-4 shrink-0" />
+                      </a>
                     ) : (
                       <button
                         type="button"
@@ -289,7 +281,6 @@ export function HomePage() {
                   </div>
                 </div>
 
-                {/* Carousel Indicators */}
                 {heroSlides.length > 1 && (
                   <div className="flex items-center gap-1.5">
                     {heroSlides.map((slide, idx) => (
@@ -416,7 +407,6 @@ export function HomePage() {
           aria-label="Filter Kategori dan Pencarian"
           className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-2 pb-4 border-b border-[#E5E5E5] dark:border-zinc-800"
         >
-          {/* Horizontal Category Menu (Active = Lime Green, Inactive = Soft Gray) */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
             <button
               type="button"
@@ -427,7 +417,7 @@ export function HomePage() {
                   : 'bg-[#F4F4F4] dark:bg-[#1C1C1C] text-[#111111]/75 dark:text-zinc-300 hover:text-[#1E45FB] dark:hover:text-[#CDF22B] border border-[#E5E5E5] dark:border-zinc-800'
               }`}
             >
-              Semua
+              Semua ({products.length})
             </button>
             {categories.map((cat) => (
               <button
@@ -445,7 +435,6 @@ export function HomePage() {
             ))}
           </div>
 
-          {/* Search Bar on Right */}
           <div className="relative w-full md:w-80 shrink-0">
             <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -477,38 +466,12 @@ export function HomePage() {
                 Katalog Produk Digital
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                {catalogError
-                  ? 'Koneksi katalog gagal · Gunakan tombol Muat Ulang Katalog di bawah'
-                  : catalogLoading
-                    ? 'Memuat daftar produk digital...'
-                    : `Menampilkan ${filteredProducts.length} produk · Pengiriman otomatis setelah pembayaran`}
+                {`Menampilkan ${filteredProducts.length} produk digital resmi · Klik Beli Sekarang untuk akses tautan pembelian`}
               </p>
             </div>
           </div>
 
-          {catalogError ? (
-            <div className="p-8 rounded-2xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/20 text-center">
-              <p className="text-sm font-semibold text-red-600 dark:text-red-400">{catalogError}</p>
-              <button
-                type="button"
-                disabled={catalogLoading}
-                onClick={() => void refreshCatalog()}
-                className="mt-4 px-4 py-2 rounded-lg bg-[#CDF22B] hover:bg-[#d8f64f] disabled:opacity-60 text-[#111111] text-xs font-bold inline-flex items-center gap-2 active:scale-[0.97] cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
-                {catalogLoading ? 'Memuat Ulang...' : 'Muat Ulang Katalog'}
-              </button>
-            </div>
-          ) : catalogLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-              {[1, 2, 3, 4, 5, 6].map((i) => (
-                <div
-                  key={i}
-                  className="h-72 rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#F4F4F4] dark:bg-[#1C1C1C] animate-pulse"
-                />
-              ))}
-            </div>
-          ) : filteredProducts.length === 0 ? (
+          {filteredProducts.length === 0 ? (
             <div className="py-14 px-6 rounded-2xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C] text-center">
               <p className="font-display text-base font-bold text-[#111111] dark:text-[#FFFFFF]">
                 Produk tidak ditemukan
@@ -540,38 +503,38 @@ export function HomePage() {
           )}
         </section>
 
-        {/* Compact Cara Kerja & FAQ */}
+        {/* Cara Kerja & FAQ */}
         <section
           id="cara-kerja"
           className="pt-8 border-t border-[#E5E5E5] dark:border-zinc-800 grid grid-cols-1 lg:grid-cols-12 gap-8"
         >
           <div className="lg:col-span-5 space-y-3">
             <h2 className="font-display text-lg font-extrabold text-[#111111] dark:text-[#FFFFFF]">
-              Cara Kerja Otomatis
+              Cara Membeli Produk
             </h2>
             <div className="space-y-2.5">
               <div className="p-4 rounded-xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C]">
                 <p className="font-mono text-[11px] font-bold text-[#1E45FB] dark:text-[#CDF22B]">
-                  01 · PILIH PRODUK & BELI SEKARANG
+                  01 · JELAJAHI KATALOG PRODUK
                 </p>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Pilih produk tersedia dan klik Beli Sekarang untuk masuk langsung ke halaman Checkout.
+                  Temukan 26 pilihan aplikasi premium resmi dengan bantuan pencarian cepat dan filter kategori.
                 </p>
               </div>
               <div className="p-4 rounded-xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C]">
                 <p className="font-mono text-[11px] font-bold text-[#1E45FB] dark:text-[#CDF22B]">
-                  02 · ISI DATA & PERIKSA RINGKASAN
+                  02 · PERIKSA DETAIL & HARGA
                 </p>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Lengkapi nama dan nomor WhatsApp pembeli, atur jumlah, lalu periksa ringkasan pesanan Anda.
+                  Klik Lihat Detail untuk membaca ketentuan penggunaan, durasi paket, garansi, dan estimasi harga.
                 </p>
               </div>
               <div className="p-4 rounded-xl border border-[#E5E5E5] dark:border-zinc-800 bg-[#FFFFFF] dark:bg-[#1C1C1C]">
                 <p className="font-mono text-[11px] font-bold text-[#1E45FB] dark:text-[#CDF22B]">
-                  03 · BAYAR OTOMATIS VIA MIDTRANS
+                  03 · KLIK BELI SEKARANG
                 </p>
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Klik Bayar Sekarang untuk membuka Midtrans Snap, lalu sistem memverifikasi pembayaran Anda secara otomatis.
+                  Tekan Beli Sekarang untuk diarahkan langsung ke tautan pembelian resmi tanpa perlu login atau mendaftar akun.
                 </p>
               </div>
             </div>
